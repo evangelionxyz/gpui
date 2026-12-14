@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     ops::Range,
     slice,
     sync::{
@@ -9,9 +10,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use gpui::{
-    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    AtlasTextureId, Bounds, ContentMask, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface,
+    PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch,
+    Quad, ScaledPixels, Scene, Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance,
+    quad_depth, quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(any(test, feature = "headless-renderer"))]
@@ -22,7 +24,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Direct3D11::{D3D11_RLDO_DETAIL, ID3D11Debug};
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HANDLE, HWND},
         Graphics::{
             Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP},
             Direct3D11::{
@@ -40,9 +42,10 @@ use windows::{
                 D3D11_STENCIL_OP_KEEP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC,
                 D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState,
                 ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
-                ID3D11DeviceContext, ID3D11DeviceContext1, ID3D11PixelShader,
-                ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-                ID3D11Texture2D, ID3D11VertexShader, ID3DUserDefinedAnnotation,
+                ID3D11Device1, ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext1,
+                ID3D11DeviceContext4, ID3D11Fence, ID3D11PixelShader, ID3D11RenderTargetView,
+                ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+                ID3D11VertexShader, ID3DUserDefinedAnnotation,
             },
             DirectComposition::{
                 DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget,
@@ -97,6 +100,22 @@ impl RenderTargetKind {
     }
 }
 
+#[derive(Default)]
+struct SharedSurfaceCache {
+    generation: u64,
+    textures: HashMap<usize, (ID3D11Texture2D, Option<ID3D11ShaderResourceView>)>,
+    fences: HashMap<usize, ID3D11Fence>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SurfaceInstance {
+    order: u32,
+    pad: u32,
+    bounds: Bounds<ScaledPixels>,
+    content_mask: ContentMask<ScaledPixels>,
+}
+
 /// Renders GPUI scenes into a window using Direct3D 11.
 pub struct D3D11Renderer {
     target: RenderTargetKind,
@@ -106,6 +125,7 @@ pub struct D3D11Renderer {
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
+    shared_surfaces: SharedSurfaceCache,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
 
@@ -155,6 +175,7 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    surfaces: PipelineState<SurfaceInstance>,
 }
 
 struct DirectXGlobalElements {
@@ -278,6 +299,7 @@ impl D3D11Renderer {
             globals,
             pipelines,
             direct_composition,
+            shared_surfaces: SharedSurfaceCache::default(),
             font_rendering_params,
             invalidate_devices,
             width: 1,
@@ -458,6 +480,7 @@ impl D3D11Renderer {
         self.globals = globals;
         self.pipelines = pipelines;
         self.direct_composition = direct_composition;
+        self.shared_surfaces = SharedSurfaceCache::default();
         self.skip_draws = true;
         Ok(())
     }
@@ -967,6 +990,108 @@ impl D3D11Renderer {
         if surfaces.is_empty() {
             return Ok(());
         }
+
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let device1: ID3D11Device1 = devices
+            .device
+            .cast()
+            .context("ID3D11Device1 required for OpenSharedResource1")?;
+        let device5: Option<ID3D11Device5> = devices.device.cast().ok();
+        let context4: Option<ID3D11DeviceContext4> = devices.device_context.cast().ok();
+
+        for surface in surfaces {
+            let shared = surface.shared_surface;
+            if shared.texture_handle == 0 {
+                continue;
+            }
+
+            if shared.generation != self.shared_surfaces.generation {
+                self.shared_surfaces.textures.clear();
+                self.shared_surfaces.generation = shared.generation;
+            }
+
+            if !self
+                .shared_surfaces
+                .textures
+                .contains_key(&shared.texture_handle)
+            {
+                let texture: ID3D11Texture2D = unsafe {
+                    device1.OpenSharedResource1(HANDLE(shared.texture_handle as *mut _))
+                }
+                .context("OpenSharedResource1 failed for shared surface")?;
+                let mut srv = None;
+                unsafe { devices.device.CreateShaderResourceView(&texture, None, Some(&mut srv)) }
+                    .context("CreateShaderResourceView failed for shared surface")?;
+                self.shared_surfaces
+                    .textures
+                    .insert(shared.texture_handle, (texture, srv));
+            }
+
+            if shared.fence_handle != 0 && shared.fence_value > 0 {
+                if let (Some(dev5), Some(ctx4)) = (&device5, &context4) {
+                    if !self
+                        .shared_surfaces
+                        .fences
+                        .contains_key(&shared.fence_handle)
+                    {
+                        let mut fence: Option<ID3D11Fence> = None;
+                        unsafe {
+                            dev5.OpenSharedFence(
+                                HANDLE(shared.fence_handle as *mut _),
+                                &mut fence,
+                            )
+                        }
+                        .context("OpenSharedFence failed for shared surface")?;
+                        if let Some(fence) = fence {
+                            self.shared_surfaces
+                                .fences
+                                .insert(shared.fence_handle, fence);
+                        }
+                    }
+
+                    if let Some(fence) = self.shared_surfaces.fences.get(&shared.fence_handle) {
+                        unsafe { ctx4.Wait(fence, shared.fence_value) }
+                            .context("ID3D11DeviceContext4::Wait failed")?;
+                    }
+                }
+            }
+
+            let Some((_, texture_view)) = self
+                .shared_surfaces
+                .textures
+                .get(&shared.texture_handle)
+            else {
+                continue;
+            };
+            if texture_view.is_none() {
+                continue;
+            }
+
+            let instance = [SurfaceInstance {
+                order: surface.order,
+                pad: 0,
+                bounds: surface.bounds,
+                content_mask: surface.content_mask,
+            }];
+            self.pipelines.surfaces.update_buffer(
+                &devices.device,
+                &devices.device_context,
+                &instance,
+            )?;
+
+            self.pipelines.surfaces.draw_range_with_texture(
+                &devices.device_context,
+                slice::from_ref(texture_view),
+                self.globals
+                    .batch_params_buffer
+                    .as_ref()
+                    .context("batch params buffer missing")?,
+                slice::from_ref(&self.globals.sampler),
+                0,
+                1,
+            )?;
+        }
+
         Ok(())
     }
 
@@ -1138,6 +1263,13 @@ impl DirectXRenderPipelines {
             create_blend_state(device)?,
         )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
+        let surfaces = PipelineState::new(
+            device,
+            "surface_pipeline",
+            ShaderModule::Surface,
+            4,
+            create_opaque_blend_state(device)?,
+        )?;
 
         Ok(Self {
             shadow_pipeline,
@@ -1150,6 +1282,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            surfaces,
         })
     }
 }
@@ -1916,6 +2049,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Surface,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1960,6 +2094,8 @@ pub(crate) mod shader_resources {
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
             }
+            (ShaderModule::Surface, ShaderStage::Vertex) => compiled_shader!("surface_vs"),
+            (ShaderModule::Surface, ShaderStage::Fragment) => compiled_shader!("surface_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(

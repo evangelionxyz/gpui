@@ -6,7 +6,7 @@ use std::{
     collections::VecDeque,
     ffi::OsString,
     marker::PhantomData,
-    mem::{self, DropGuard},
+    mem,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -3917,6 +3917,39 @@ impl HttpClient for NullHttpClient {
 
     fn proxy(&self) -> Option<&Url> {
         None
+    }
+}
+
+struct DropGuard<T, F: FnOnce(T)> {
+    inner: Option<(T, F)>,
+}
+
+impl<T, F: FnOnce(T)> DropGuard<T, F> {
+    fn new(value: T, f: F) -> Self {
+        Self {
+            inner: Some((value, f)),
+        }
+    }
+}
+
+impl<T, F: FnOnce(T)> std::ops::Deref for DropGuard<T, F> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.inner.as_ref().unwrap().0
+    }
+}
+
+impl<T, F: FnOnce(T)> std::ops::DerefMut for DropGuard<T, F> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner.as_mut().unwrap().0
+    }
+}
+
+impl<T, F: FnOnce(T)> Drop for DropGuard<T, F> {
+    fn drop(&mut self) {
+        if let Some((value, f)) = self.inner.take() {
+            f(value);
+        }
     }
 }
 
