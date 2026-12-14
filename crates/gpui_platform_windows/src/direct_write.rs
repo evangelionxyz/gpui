@@ -672,7 +672,10 @@ impl DirectWriteState {
                     format.SetFontFallback(fallbacks)?;
                 }
                 if let Some(tab_interval) = tab_interval {
-                    format.SetIncrementalTabStop(tab_interval.as_f32())?;
+                    let tab_stop = tab_interval.as_f32();
+                    if tab_stop > 0.0 {
+                        format.SetIncrementalTabStop(tab_stop)?;
+                    }
                 }
                 // DirectWrite lays every paragraph out left to right unless told otherwise.
                 if right_to_left {

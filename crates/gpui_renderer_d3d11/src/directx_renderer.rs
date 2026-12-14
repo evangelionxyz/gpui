@@ -1005,23 +1005,38 @@ impl D3D11Renderer {
                 continue;
             }
 
-            if shared.generation != self.shared_surfaces.generation {
-                self.shared_surfaces.textures.clear();
-                self.shared_surfaces.generation = shared.generation;
-            }
+            let needs_open = shared.generation != self.shared_surfaces.generation
+                || !self
+                    .shared_surfaces
+                    .textures
+                    .contains_key(&shared.texture_handle);
 
-            if !self
-                .shared_surfaces
-                .textures
-                .contains_key(&shared.texture_handle)
-            {
-                let texture: ID3D11Texture2D = unsafe {
-                    device1.OpenSharedResource1(HANDLE(shared.texture_handle as *mut _))
-                }
-                .context("OpenSharedResource1 failed for shared surface")?;
+            if needs_open {
+                let Ok(texture) = (unsafe {
+                    device1.OpenSharedResource1::<ID3D11Texture2D>(HANDLE(
+                        shared.texture_handle as *mut _,
+                    ))
+                }) else {
+                    log::warn!(
+                        "OpenSharedResource1 failed transiently for shared surface handle=0x{:x} gen={}",
+                        shared.texture_handle,
+                        shared.generation
+                    );
+                    continue;
+                };
                 let mut srv = None;
-                unsafe { devices.device.CreateShaderResourceView(&texture, None, Some(&mut srv)) }
-                    .context("CreateShaderResourceView failed for shared surface")?;
+                if let Err(err) = unsafe {
+                    devices
+                        .device
+                        .CreateShaderResourceView(&texture, None, Some(&mut srv))
+                } {
+                    log::warn!("CreateShaderResourceView failed transiently for shared surface: {err:?}");
+                    continue;
+                }
+                if shared.generation != self.shared_surfaces.generation {
+                    self.shared_surfaces.textures.clear();
+                    self.shared_surfaces.generation = shared.generation;
+                }
                 self.shared_surfaces
                     .textures
                     .insert(shared.texture_handle, (texture, srv));
@@ -1035,13 +1050,15 @@ impl D3D11Renderer {
                         .contains_key(&shared.fence_handle)
                     {
                         let mut fence: Option<ID3D11Fence> = None;
-                        unsafe {
+                        if let Err(err) = unsafe {
                             dev5.OpenSharedFence(
                                 HANDLE(shared.fence_handle as *mut _),
                                 &mut fence,
                             )
+                        } {
+                            log::warn!("OpenSharedFence failed transiently: {err:?}");
+                            continue;
                         }
-                        .context("OpenSharedFence failed for shared surface")?;
                         if let Some(fence) = fence {
                             self.shared_surfaces
                                 .fences
@@ -1050,8 +1067,10 @@ impl D3D11Renderer {
                     }
 
                     if let Some(fence) = self.shared_surfaces.fences.get(&shared.fence_handle) {
-                        unsafe { ctx4.Wait(fence, shared.fence_value) }
-                            .context("ID3D11DeviceContext4::Wait failed")?;
+                        if let Err(err) = unsafe { ctx4.Wait(fence, shared.fence_value) } {
+                            log::warn!("ID3D11DeviceContext4::Wait failed transiently: {err:?}");
+                            continue;
+                        }
                     }
                 }
             }

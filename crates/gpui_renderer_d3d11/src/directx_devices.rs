@@ -76,6 +76,9 @@ impl DirectXDevices {
 fn check_debug_layer_available() -> bool {
     #[cfg(debug_assertions)]
     {
+        if std::env::var_os("GPUI_D3D11_DEBUG").is_none() {
+            return false;
+        }
         use windows::Win32::Graphics::Dxgi::{DXGIGetDebugInterface1, IDXGIInfoQueue};
 
         unsafe { DXGIGetDebugInterface1::<IDXGIInfoQueue>(0) }
