@@ -30,6 +30,7 @@ pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_GPUI_FORCE_UPDATE_WIN
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_GPUI_KEYBOARD_LAYOUT_CHANGED + 1;
 pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_GPUI_GPU_DEVICE_LOST + 1;
 pub(crate) const WM_GPUI_START_EXTERNAL_DRAG: u32 = WM_GPUI_PRESENTABILITY_CHANGED + 1;
+pub(crate) const WM_GPUI_VSYNC_FRAME: u32 = WM_GPUI_START_EXTERNAL_DRAG + 1;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
@@ -164,7 +165,8 @@ impl WindowsWindowInner {
             WM_GPUI_PRESENTABILITY_CHANGED => self.handle_presentability_changed(wparam),
             WM_GPUI_CURSOR_STYLE_CHANGED
             | WM_GPUI_FORCE_UPDATE_WINDOW
-            | WM_GPUI_START_EXTERNAL_DRAG => self.handle_gpui_events(handle, msg, wparam, lparam),
+            | WM_GPUI_START_EXTERNAL_DRAG
+            | WM_GPUI_VSYNC_FRAME => self.handle_gpui_events(handle, msg, wparam, lparam),
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
             _ => None,
@@ -1457,6 +1459,13 @@ impl WindowsWindowInner {
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             WM_GPUI_START_EXTERNAL_DRAG => self.handle_start_external_drag(handle),
+            WM_GPUI_VSYNC_FRAME => {
+                if self.state.frame_queued.load(Ordering::Acquire) {
+                    self.draw_window(handle, false)
+                } else {
+                    Some(0)
+                }
+            }
             _ => unreachable!(),
         }
     }
@@ -1513,6 +1522,18 @@ impl WindowsWindowInner {
 
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
+        // Keep `frame_queued` asserted for the duration of `draw_window` so
+        // overlapping vsync ticks do not enqueue a second posted frame message
+        // while this frame is still running, then clear it on exit so user input
+        // between frames is never starved.
+        struct ResetFrameQueued<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for ResetFrameQueued<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _reset_frame_queued = ResetFrameQueued(&self.state.frame_queued);
+
         let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
             log::debug!("deferring re-entrant draw of window {handle:?}");
             if force_render {

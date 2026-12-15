@@ -1623,6 +1623,7 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
+    pressed_mouse_buttons: u8,
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
@@ -2823,6 +2824,7 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::with_clock(handle.window_id(), clock)?,
             last_input_modality: InputModality::Mouse,
+            pressed_mouse_buttons: 0,
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
                     .gestures()
@@ -6759,12 +6761,43 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
+        fn mouse_button_mask(button: MouseButton) -> u8 {
+            match button {
+                MouseButton::Left => 1 << 0,
+                MouseButton::Right => 1 << 1,
+                MouseButton::Middle => 1 << 2,
+                MouseButton::Navigate(crate::NavigationDirection::Back) => 1 << 3,
+                MouseButton::Navigate(crate::NavigationDirection::Forward) => 1 << 4,
+            }
+        }
+        match &event {
+            PlatformInput::MouseDown(mouse_down) => {
+                self.pressed_mouse_buttons |= mouse_button_mask(mouse_down.button);
+            }
+            PlatformInput::MouseUp(mouse_up) => {
+                self.pressed_mouse_buttons &= !mouse_button_mask(mouse_up.button);
+            }
+            PlatformInput::MouseMove(mouse_move) if mouse_move.pressed_button.is_none() => {
+                self.pressed_mouse_buttons = 0;
+            }
+            _ => {}
+        }
+
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
         // doesn't show hover highlights on the item under the mouse cursor.
         let old_modality = self.last_input_modality;
         self.last_input_modality = match &event {
-            PlatformInput::KeyDown(_) => InputModality::Keyboard,
+            PlatformInput::KeyDown(key_down) => {
+                // Held key repeats and key presses while dragging with a mouse button down
+                // (e.g. WASD + RMB in Fly Mode) must not flip modality back and forth and
+                // call `self.refresh()`, which would invalidate every cached entity view.
+                if key_down.is_held || self.pressed_mouse_buttons != 0 {
+                    self.last_input_modality
+                } else {
+                    InputModality::Keyboard
+                }
+            }
             // A key pressed or repeating while a mouse button is down must not make the release
             // find nothing hovered, which would drop the click.
             PlatformInput::MouseMove(_)

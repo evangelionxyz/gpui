@@ -37,11 +37,11 @@ use windows::{
 use crate::graphics::{GraphicsSession, WINDOWING_REQUIRES_D3D11};
 use crate::*;
 use gpui::*;
-use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
 
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    frame_queued: Arc<AtomicBool>,
     /// Whether the window was presentable at the last vsync. Only the vsync
     /// thread uses it.
     presentable: AtomicBool,
@@ -509,10 +509,22 @@ impl WindowsPlatform {
                         if let Some(signal_at) = signal_at {
                             hwnd.frame_signal.record(signal_at, signal_source);
                         }
-                        unsafe {
-                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
-                                .ok()
-                                .log_err();
+                        if hwnd
+                            .frame_queued
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                        {
+                            let posted = unsafe {
+                                PostMessageW(
+                                    Some(hwnd.as_raw()),
+                                    WM_GPUI_VSYNC_FRAME,
+                                    WPARAM(validation_number),
+                                    LPARAM(0),
+                                )
+                            };
+                            if posted.log_err().is_none() {
+                                hwnd.frame_queued.store(false, Ordering::Release);
+                            }
                         }
                     }
                 }
@@ -768,6 +780,7 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            frame_queued: window.state.frame_queued.clone(),
             presentable: AtomicBool::new(false),
         });
 

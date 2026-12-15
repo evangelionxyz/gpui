@@ -60,6 +60,7 @@ pub(crate) struct WindowsWindowState {
 
     pub(crate) callbacks: Callbacks,
     pub(crate) frame_signal: Arc<PlatformFrameSignal>,
+    pub(crate) frame_queued: Arc<AtomicBool>,
     pub(crate) input_handler: Cell<Option<PlatformInputHandler>>,
     pub(crate) ime_enabled: Cell<bool>,
     pub(crate) pending_surrogate: Cell<Option<u16>>,
@@ -184,6 +185,7 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_queued: Arc::new(AtomicBool::new(false)),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
