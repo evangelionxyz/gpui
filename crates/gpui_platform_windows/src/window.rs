@@ -418,6 +418,23 @@ pub(crate) struct Callbacks {
     pub(crate) appearance_changed: Cell<Option<Box<dyn FnMut()>>>,
 }
 
+impl Callbacks {
+    pub(crate) fn clear(&self) {
+        self.request_frame.take();
+        self.input.take();
+        self.active_status_change.take();
+        self.visibility_change.take();
+        self.hovered_status_change.take();
+        self.resize.take();
+        self.moved.take();
+        self.display_changed.take();
+        self.should_close.take();
+        self.close.take();
+        self.hit_test_window_control.take();
+        self.appearance_changed.take();
+    }
+}
+
 struct WindowCreateContext {
     inner: Option<Result<Rc<WindowsWindowInner>>>,
     handle: AnyWindowHandle,
@@ -669,11 +686,9 @@ impl Drop for WindowsWindow {
             return;
         }
         self.inner.unregister();
-        // Hiding the HWND can report deactivation and visibility changes after
-        // the GPUI window is gone.
-        self.inner.state.callbacks.active_status_change.take();
-        self.inner.state.callbacks.visibility_change.take();
-        self.inner.state.callbacks.request_frame.take();
+        // Window is torn down and App may already be released before native HWND
+        // messages drain (e.g. from SW_HIDE or secondary message pumps on shutdown).
+        self.inner.state.callbacks.clear();
         self.inner.dialog_owner.close();
         unsafe { ShowWindowAsync(self.inner.hwnd, SW_HIDE).ok().log_err() };
         // clone this `Rc` to prevent early release of the pointer
