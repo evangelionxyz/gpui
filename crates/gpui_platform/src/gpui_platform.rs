@@ -2,6 +2,26 @@
 
 pub use gpui::Platform;
 
+/// Enables or disables DWM VSync pacing for active windows on supported platforms.
+pub fn set_vsync_enabled(enabled: bool) {
+    #[cfg(target_os = "windows")]
+    gpui_platform_windows::set_vsync_enabled(enabled);
+    #[cfg(not(target_os = "windows"))]
+    let _ = enabled;
+}
+
+/// Reports whether DWM VSync pacing is enabled on supported platforms.
+pub fn is_vsync_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        gpui_platform_windows::is_vsync_enabled()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
 #[cfg(target_family = "wasm")]
 pub use gpui_platform_web::WebBackendPreference;
 

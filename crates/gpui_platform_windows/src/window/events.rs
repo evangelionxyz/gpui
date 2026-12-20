@@ -1633,13 +1633,18 @@ impl WindowsWindowInner {
         // overlapping vsync ticks do not enqueue a second posted frame message
         // while this frame is still running, then clear it on exit so user input
         // between frames is never starved.
-        struct ResetFrameQueued<'a>(&'a std::sync::atomic::AtomicBool);
+        struct ResetFrameQueued<'a>(&'a WindowsWindowInner);
         impl Drop for ResetFrameQueued<'_> {
             fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
+                self.0.state.frame_queued.store(false, Ordering::Release);
+                if !crate::vsync::is_vsync_enabled()
+                    && self.0.state.frame_requested.load(Ordering::Acquire)
+                {
+                    self.0.wake_vsync_if_shown();
+                }
             }
         }
-        let _reset_frame_queued = ResetFrameQueued(&self.state.frame_queued);
+        let _reset_frame_queued = ResetFrameQueued(self);
 
         let Some(_guard) = self.resources.draw_coordinator.try_begin_draw() else {
             log::debug!("deferring re-entrant draw of window {handle:?}");

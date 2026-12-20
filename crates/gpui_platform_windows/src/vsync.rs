@@ -1,5 +1,8 @@
 use std::{
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,6 +26,16 @@ static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
 
 const VSYNC_INTERVAL_THRESHOLD: Duration = Duration::from_millis(1);
 const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz
+
+static VSYNC_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_vsync_enabled(enabled: bool) {
+    VSYNC_ENABLED.store(enabled, Ordering::Release);
+}
+
+pub fn is_vsync_enabled() -> bool {
+    VSYNC_ENABLED.load(Ordering::Acquire)
+}
 
 pub(crate) struct VSyncProvider {
     interval: Duration,

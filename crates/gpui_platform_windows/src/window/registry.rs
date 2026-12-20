@@ -14,7 +14,9 @@ use smallvec::SmallVec;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     System::Threading::GetCurrentThreadId,
-    UI::WindowsAndMessaging::{EnumThreadWindows, IsWindowVisible, PostMessageW},
+    UI::WindowsAndMessaging::{
+        EnumThreadWindows, GetForegroundWindow, IsWindowVisible, PostMessageW,
+    },
 };
 
 use crate::messages::{WM_GPUI_PRESENTABILITY_CHANGED, WM_GPUI_VSYNC_FRAME};
@@ -226,6 +228,17 @@ impl VsyncWindows {
             return false;
         }
         let mut needs_vsync = false;
+        let vsync_enabled = crate::vsync::is_vsync_enabled();
+        let foreground_hwnd = if vsync_enabled {
+            HWND::default()
+        } else {
+            // SAFETY: GetForegroundWindow has no preconditions and returns the current foreground HWND.
+            unsafe { GetForegroundWindow() }
+        };
+        let uncapped = !vsync_enabled
+            && windows
+                .iter()
+                .any(|w| w.handle.as_raw() == foreground_hwnd);
         for window in windows.iter() {
             let hwnd = window.handle.as_raw();
             let shown = is_shown_and_not_minimized(hwnd);
@@ -255,7 +268,9 @@ impl VsyncWindows {
             if !requested && was_presentable {
                 continue;
             }
-            needs_vsync = true;
+            if !uncapped {
+                needs_vsync = true;
+            }
             if window
                 .frame_queued
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
