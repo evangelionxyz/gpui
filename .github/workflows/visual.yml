@@ -214,6 +214,18 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - *checkout
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.23.4"
+      - name: Test image comparisons
+        run: |
+          python3 -m pip install -r .github/scripts/visual-site-requirements.txt
+          python3 .github/scripts/test_visual_comparisons.py
+          node --test crates/gpui_visual_tests/tests/suite.test.mjs
       - name: Build the site
         env:
           GH_TOKEN: ${{ github.token }}
@@ -221,10 +233,29 @@ jobs:
       - name: Upload the site
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
+          # Pages looks up artifacts across all attempts of the same run.
+          name: &pages-artifact github-pages-${{ github.run_attempt }}
           path: visual/site
+      - name: Wait for the Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT: *pages-artifact
+        run: |
+          source .github/scripts/visual-artifacts.sh
+          # deploy-pages lists artifacts only once, sometimes before the upload appears.
+          for delay in 0 1 2 4 8 16; do
+            sleep "$delay"
+            artifact=$(live_artifacts "$GITHUB_RUN_ID" "^${PAGES_ARTIFACT}$")
+            if [[ -n "$artifact" ]]; then
+              exit 0
+            fi
+          done
+          die "$PAGES_ARTIFACT did not appear in the artifacts for run $GITHUB_RUN_ID."
       - name: Deploy the site
         id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: *pages-artifact
       - name: Link this run's page
         if: ${{ !inputs.promote_run }}
         env:

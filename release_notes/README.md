@@ -1,17 +1,33 @@
 # Release notes
 
-Add a Markdown file in the same PR as any change an application using GPUI's
-published crates could notice. This includes public API changes, observable
-bug fixes, platform support, system requirements and behavior on a single
-backend. CI, tests, benchmarks, examples, internal refactors, docs and tooling
-behind `bench-support` or `test-support` don't need notes.
+Add a Markdown file in the same PR for breaking changes, noteworthy new
+features, observable behavior changes and bug fixes, or changes to platform
+support or system requirements. This applies even if only one backend changes.
+Include any nontrivial migration steps in the same fragment as the change.
+
+Minor additions to the public API, like exposing an existing accessor or
+adding a convenience method, don't need a note unless they give applications
+a noteworthy new capability.
+
+CI, tests, benchmarks, examples, internal refactors, docs and tooling behind
+`bench-support` or `test-support` don't need notes.
+
+## Deprecations
+
+When renaming or removing public API, prefer keeping a deprecated alias
+for one release so applications can migrate. If preserving compatibility
+would change the final API design, make the breaking change instead.
+Every deprecation must specify
+`#[deprecated(since = "X.Y.Z", note = "use … instead")]`. Use the first
+release that ships the deprecation, not the removal version. For unreleased
+changes, use the planned next version and verify it at release time.
 
 ## Adding an entry
 
 Choose a directory, creating it if needed:
 
 - `breaking/`: changes that can break existing code. Say how to migrate.
-- `added/`: new APIs and features.
+- `added/`: noteworthy new APIs and features.
 - `changed/`: other changes to existing behavior.
 - `fixed/`: bug fixes.
 
@@ -27,6 +43,21 @@ Start with the primary crate name. Don't add a bullet or PR number. The
 release command gets the PR number from the commit that added the file.
 Run `./script/release-notes check` and `./script/release-notes preview`
 from the repository root with Node.js 22.23.4 or newer. No packages needed.
+
+## Previewing an upgrade between Git commits
+
+If you pin GPUI to a Git revision, run `./script/release-notes preview OLD..NEW`
+with your current and target commit SHAs. For example, to upgrade to `HEAD`:
+
+```sh
+./script/release-notes preview b8373bb27291..HEAD
+```
+
+Use commits on the same first-parent history. The preview includes fragments
+added after `OLD` through `NEW`, using their text at `NEW` or just before a
+release consumed them. It ignores uncommitted changes and prints only the
+selected notes and migration steps. Changes predating the fragment system
+aren't tracked individually.
 
 ## Documenting migrations
 

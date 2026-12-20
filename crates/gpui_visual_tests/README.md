@@ -70,12 +70,24 @@ After each run on main, the Visual workflow publishes a site to GitHub Pages, at
   much the platforms differ from each other, averaged over all images.
 - Each run's findings, with the baseline, current and difference images side by side, as a
   swipe, blinking, or as a difference computed in the browser at a tolerance you choose.
-- The newest images and the baseline images, by scene, and a view that compares any image
-  between any two platforms or with the baseline.
+- An Images browser for the whole suite. Compare selected platforms in the newest run or
+  the baseline, each platform against its baseline, or any two render sets. Show originals,
+  differences, both, swipe or blink. Click an image to inspect a pair, step through the
+  filtered results with the arrows and press Escape to return to the same scroll position.
+
+Use **Highest % changed** to see the largest differences first, relative to image size.
+You can also rank by changed pixel count or maximum channel difference. Click the score
+beside an image to inspect the difference for its worst selected pair. Only identical means
+all selected pairs match at the chosen tolerance. Missing images and size mismatches count
+as differences. The URL includes the query and focused image. The site build writes a
+histogram of maximum channel differences per pair to `data/comparisons.json`, so changing
+tolerance doesn't require downloading the whole suite of PNGs.
 
 `.github/scripts/visual-site.sh` builds the site from the pages in `site/` and the artifacts of
 the runs on main that GitHub still keeps. Older runs keep only their `report.json` once the
-site holds 600 MB of images. To try the pages locally, run the script with `GH_TOKEN` and
+site holds 600 MB of images. To try the pages locally, install Pillow with
+`python3 -m pip install -r .github/scripts/visual-site-requirements.txt` in a virtual
+environment, then run the script with `GH_TOKEN` and
 `GITHUB_REPOSITORY` set, and serve the directory it wrote, for example with
 `python3 -m http.server`.
 
@@ -101,10 +113,14 @@ they don't cover draw with the tofu font described below. `tests/compare.rs` tes
 
 Scenes draw text only with fonts in the repository: IBM Plex Sans and Lilex from
 `assets/fonts`, the `GpuiTest*` fonts from `crates/gpui/test_fonts`, and, in `fonts/`, the
-Noto fonts for Arabic, Hebrew, Devanagari and CJK text (see `fonts/noto/README.md`). Every
-text style falls back through the Noto fonts to `GpuiVisualTofu`, which draws every character
+Noto fonts for Arabic, Hebrew, Devanagari and CJK text (see `fonts/noto/README.md`). Native
+text falls back through the Noto fonts to `GpuiVisualTofu`, which draws every character
 as a crossed box. A character no bundled font covers therefore shows as that box instead of in
 whatever font the machine has. `fonts/make_tofu_font.py` generates the tofu font.
+
+SVG text uses the same registered fonts as native text. The `sprites` scene lists Lilex
+after IBM Plex Sans in `font-family` so `│` (U+2502) falls back to Lilex rather than a
+system font. Its two `Å│Å` samples should be identical.
 
 The CJK font is 16 MB, so it isn't in the repository. Download it once before rendering or
 running the tests:
