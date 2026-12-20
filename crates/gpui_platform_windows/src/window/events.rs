@@ -1495,6 +1495,14 @@ impl WindowsWindowInner {
                 Some(0)
             }
             WM_GPUI_VSYNC_FRAME => {
+                // In Windows GetMessageW, posted messages (WM_GPUI_VSYNC_FRAME) outrank
+                // hardware input messages (WM_KEYDOWN/UP, WM_MOUSEMOVE/BUTTON). On heavy
+                // scenes where rendering saturates the UI thread, drain pending keyboard
+                // and mouse messages first so WM_KEYUP / WM_RBUTTONUP never lag behind.
+                self.drain_pending_input_messages();
+                if self.destroyed.get() {
+                    return Some(0);
+                }
                 if self.state.frame_queued.load(Ordering::Acquire) {
                     self.draw_window(handle, false)
                 } else {
@@ -1502,6 +1510,36 @@ impl WindowsWindowInner {
                 }
             }
             _ => unreachable!(),
+        }
+    }
+
+    fn drain_pending_input_messages(&self) {
+        let mut msg = MSG::default();
+        for _ in 0..64 {
+            if self.destroyed.get() {
+                break;
+            }
+            let has_key = unsafe {
+                PeekMessageW(&mut msg, None, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE).as_bool()
+            };
+            if has_key {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                continue;
+            }
+            let has_mouse = unsafe {
+                PeekMessageW(&mut msg, None, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE).as_bool()
+            };
+            if has_mouse {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                continue;
+            }
+            break;
         }
     }
 
