@@ -168,6 +168,9 @@ struct WindowsWindowState {
     /// Set when GPUI wants a frame. The vsync worker clears it when it
     /// invalidates the window.
     frame_requested: Arc<AtomicBool>,
+    /// Set while a `WM_GPUI_VSYNC_FRAME` message is queued or `draw_window` is running,
+    /// preventing overlapping vsync ticks from queuing duplicate frame messages.
+    frame_queued: Arc<AtomicBool>,
     input_handler: Cell<Option<PlatformInputHandler>>,
     ime_enabled: Cell<bool>,
     pending_surrogate: Cell<Option<u16>>,
@@ -269,6 +272,7 @@ impl WindowsWindowState {
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
             frame_requested: Arc::new(AtomicBool::new(false)),
+            frame_queued: Arc::new(AtomicBool::new(false)),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),

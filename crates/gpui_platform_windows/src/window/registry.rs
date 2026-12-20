@@ -13,12 +13,11 @@ use parking_lot::RwLock;
 use smallvec::SmallVec;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
-    Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow},
     System::Threading::GetCurrentThreadId,
     UI::WindowsAndMessaging::{EnumThreadWindows, IsWindowVisible, PostMessageW},
 };
 
-use crate::messages::WM_GPUI_PRESENTABILITY_CHANGED;
+use crate::messages::{WM_GPUI_PRESENTABILITY_CHANGED, WM_GPUI_VSYNC_FRAME};
 use crate::vsync_worker::VsyncWorker;
 use crate::window::{WindowsWindowInner, is_cloaked, is_shown_and_not_minimized};
 use crate::wrapper::SafeHwnd;
@@ -54,6 +53,7 @@ impl WindowRegistry {
             handle: hwnd.into(),
             frame_signal: window.state.frame_signal.clone(),
             frame_requested: window.state.frame_requested.clone(),
+            frame_queued: window.state.frame_queued.clone(),
             presentable: AtomicBool::new(false),
         });
         Ok(())
@@ -176,6 +176,7 @@ struct VsyncWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
     frame_requested: Arc<AtomicBool>,
+    frame_queued: Arc<AtomicBool>,
     presentable: AtomicBool,
 }
 
@@ -198,9 +199,17 @@ impl VsyncWindows {
         signal_at: Option<gpui_scheduler::Instant>,
         signal_source: FrameRequestSource,
     ) -> bool {
+        let validation_number = self.validation_number;
         self.request_frames_with(worker, signal_at, signal_source, |hwnd| {
-            // SAFETY: The HWND remains registered and invalidation does not force synchronous paint.
-            unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE) }.ok()
+            // SAFETY: The HWND remains registered and the message carries no pointers.
+            unsafe {
+                PostMessageW(
+                    Some(hwnd),
+                    WM_GPUI_VSYNC_FRAME,
+                    WPARAM(validation_number),
+                    LPARAM(0),
+                )
+            }
         })
     }
 
@@ -242,15 +251,26 @@ impl VsyncWindows {
             // Requests made while the window couldn't be presented are kept
             // until now. A window that just became presentable gets a frame
             // either way.
-            let requested = window.frame_requested.swap(false, Ordering::AcqRel);
+            let requested = window.frame_requested.load(Ordering::Acquire);
             if !requested && was_presentable {
                 continue;
             }
             needs_vsync = true;
+            if window
+                .frame_queued
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                // A frame message is already queued or drawing; keep `frame_requested`
+                // intact so the next vsync tick dispatches it after `draw_window` exits.
+                continue;
+            }
+            window.frame_requested.store(false, Ordering::Release);
             if let Some(signal_at) = signal_at {
                 window.frame_signal.record(signal_at, signal_source);
             }
             if invalidate(hwnd).log_err().is_none() {
+                window.frame_queued.store(false, Ordering::Release);
                 window.frame_requested.store(true, Ordering::Release);
             }
         }

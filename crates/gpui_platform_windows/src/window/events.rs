@@ -23,7 +23,7 @@ use crate::graphics::GraphicsSession;
 use crate::keyboard::{current_capslock, current_modifiers, parse_normal_key};
 use crate::messages::{
     WM_GPUI_FORCE_UPDATE_WINDOW, WM_GPUI_GPU_DEVICE_LOST, WM_GPUI_KEYBOARD_LAYOUT_CHANGED, WM_GPUI_PRESENTABILITY_CHANGED,
-    WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_EXTERNAL_DRAG, WM_GPUI_START_WINDOW_DRAG,
+    WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_EXTERNAL_DRAG, WM_GPUI_START_WINDOW_DRAG, WM_GPUI_VSYNC_FRAME,
 };
 use crate::util::{HiLoWord, logical_point};
 use crate::window::{
@@ -145,7 +145,8 @@ impl WindowsWindowInner {
             WM_GPUI_FORCE_UPDATE_WINDOW
             | WM_GPUI_SHOW_WINDOW_MENU
             | WM_GPUI_START_WINDOW_DRAG
-            | WM_GPUI_START_EXTERNAL_DRAG => self.handle_gpui_events(handle, msg, wparam, lparam),
+            | WM_GPUI_START_EXTERNAL_DRAG
+            | WM_GPUI_VSYNC_FRAME => self.handle_gpui_events(handle, msg, wparam, lparam),
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
             _ => None,
@@ -1493,6 +1494,13 @@ impl WindowsWindowInner {
                 self.show_system_menu(handle, lparam);
                 Some(0)
             }
+            WM_GPUI_VSYNC_FRAME => {
+                if self.state.frame_queued.load(Ordering::Acquire) {
+                    self.draw_window(handle, false)
+                } else {
+                    Some(0)
+                }
+            }
             _ => unreachable!(),
         }
     }
@@ -1631,7 +1639,7 @@ impl WindowsWindowInner {
                 self.0.store(false, Ordering::Release);
             }
         }
-        let _reset_frame_queued = ResetFrameQueued(&self.state.frame_requested);
+        let _reset_frame_queued = ResetFrameQueued(&self.state.frame_queued);
 
         let Some(_guard) = self.resources.draw_coordinator.try_begin_draw() else {
             log::debug!("deferring re-entrant draw of window {handle:?}");
