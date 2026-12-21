@@ -96,6 +96,7 @@ pub(crate) struct WindowsPlatformInner {
     state: WindowsPlatformState,
     clipboard_image_preferences: RefCell<Option<ClipboardImagePreferences>>,
     shutting_down: Cell<bool>,
+    quit_requested: Cell<bool>,
     closing_windows: RefCell<Vec<Task<()>>>,
     // The below members will never change throughout the entire lifecycle of the app.
     validation_number: usize,
@@ -550,6 +551,7 @@ impl Platform for WindowsPlatform {
 
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
         self.inner.shutting_down.set(false);
+        self.inner.quit_requested.set(false);
         if self.window_resources.is_some() {
             self.connect_initially();
         }
@@ -560,12 +562,19 @@ impl Platform for WindowsPlatform {
     }
 
     fn quit(&self) {
-        if self.inner.shutting_down.get() {
+        if self.inner.shutting_down.get() || self.inner.quit_requested.replace(true) {
             return;
         }
-        self.foreground_executor()
-            .spawn(async { unsafe { PostQuitMessage(0) } })
-            .detach();
+        if self.inner.foreground.is_main_thread() {
+            // Post WM_QUIT directly on the UI thread to avoid deferring onto the
+            // foreground executor where a stale `wake_posted` flag can strand it.
+            unsafe { PostQuitMessage(0) };
+        } else {
+            self.foreground_executor()
+                .spawn(async { unsafe { PostQuitMessage(0) } })
+                .detach();
+            self.inner.foreground.force_post_wake();
+        }
     }
 
     fn set_initial_windowing(&self, request: WindowingRequest) {
@@ -1146,6 +1155,7 @@ impl WindowsPlatformInner {
             windows: WindowRegistry::new(context.validation_number),
             appearance_override: Cell::new(None),
             shutting_down: Cell::new(false),
+            quit_requested: Cell::new(false),
             closing_windows: RefCell::default(),
             foreground: ForegroundQueue::new(hwnd, context.validation_number),
             validation_number: context.validation_number,
@@ -1331,14 +1341,34 @@ impl WindowsPlatformInner {
             },
         );
 
+        // Run foreground window-destruction tasks immediately so they never
+        // wait on a posted wake after WM_QUIT has stopped the main loop.
+        self.foreground.drain_pending();
+
         // A native dialog can synchronously message its owner while cancelling.
-        // Keep servicing those messages until the foreground tasks destroy their HWNDs.
+        // Service queued messages non-blockingly with a bounded deadline so exit
+        // can never deadlock inside GetMessageW.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
             let Some(task) = self.closing_windows.borrow_mut().pop() else {
                 return;
             };
             while !task.is_ready() {
-                self.dispatch_next_message();
+                if std::time::Instant::now() >= deadline {
+                    log::warn!("Timed out waiting for closing window task during shutdown");
+                    return;
+                }
+                let mut msg = MSG::default();
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    if msg.message != WM_QUIT {
+                        self.dispatch_message(&msg);
+                    }
+                }
+                self.foreground.drain_pending();
+                if task.is_ready() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }

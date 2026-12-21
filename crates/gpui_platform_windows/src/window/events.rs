@@ -1544,6 +1544,19 @@ impl WindowsWindowInner {
                 PeekMessageW(&mut msg, None, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE).as_bool()
             };
             if has_key {
+                // `WM_KEYDOWN` / `WM_SYSKEYDOWN` are not handled inside `WndProc`;
+                // they must go through `handle_keydown_msg` (matching
+                // `WindowsPlatformInner::translate_accelerator`) or characters
+                // are silently dropped whenever a key lands during vsync drain.
+                if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
+                    && self
+                        .resources
+                        .registry
+                        .get(msg.hwnd)
+                        .is_some_and(|w| w.handle_keydown_msg(msg.wParam, msg.lParam) == Some(0))
+                {
+                    continue;
+                }
                 unsafe {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);

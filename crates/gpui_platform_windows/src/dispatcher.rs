@@ -114,6 +114,38 @@ impl ForegroundQueue {
             WindowsDispatcher::execute_runnable(runnable);
         }
     }
+
+    pub(crate) fn is_main_thread(&self) -> bool {
+        self.dispatcher.is_main_thread()
+    }
+
+    /// Synchronously drains all pending foreground tasks without waiting for a
+    /// posted wake message (used during shutdown so `DestroyWindow` tasks run
+    /// immediately instead of blocking inside `GetMessageW`).
+    pub(crate) fn drain_pending(&self) {
+        loop {
+            let mut ran_any = false;
+            while let Ok(Some(runnable)) = self.receiver.clone().try_pop() {
+                ran_any = true;
+                WindowsDispatcher::execute_runnable(runnable);
+            }
+            self.dispatcher.wake_posted.store(false, Ordering::Release);
+            if let Ok(Some(runnable)) = self.receiver.clone().try_pop() {
+                WindowsDispatcher::execute_runnable(runnable);
+                continue;
+            }
+            if !ran_any {
+                break;
+            }
+        }
+    }
+
+    /// Forces a wake message onto the UI thread queue even if `wake_posted` was
+    /// already set.
+    pub(crate) fn force_post_wake(&self) {
+        self.dispatcher.wake_posted.store(true, Ordering::Release);
+        self.dispatcher.post_wake().log_err();
+    }
 }
 
 struct WindowsDispatcher {
