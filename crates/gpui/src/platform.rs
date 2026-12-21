@@ -3401,8 +3401,17 @@ pub enum TextRenderingMode {
     Grayscale,
 }
 
+/// A file type filter displayed by native open/save file dialogs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileDialogFilter {
+    /// Human-readable filter label (e.g. `"3D Model"`).
+    pub name: SharedString,
+    /// File extensions without leading dots (e.g. `["gltf", "fbx"]`).
+    pub extensions: Vec<SharedString>,
+}
+
 /// The options that can be configured for a file dialog prompt
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PathPromptOptions {
     /// Should the prompt allow files to be selected?
     pub files: bool,
@@ -3412,6 +3421,10 @@ pub struct PathPromptOptions {
     pub multiple: bool,
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
+    /// Optional extension filters applied by native open dialogs.
+    pub filters: Vec<FileDialogFilter>,
+    /// Optional initial directory shown when the dialog opens.
+    pub starting_directory: Option<PathBuf>,
 }
 
 /// What kind of prompt styling to show

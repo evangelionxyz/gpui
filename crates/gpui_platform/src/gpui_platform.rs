@@ -22,6 +22,18 @@ pub fn is_vsync_enabled() -> bool {
     }
 }
 
+/// Reports whether a native OS window resize/move loop (`WM_ENTERSIZEMOVE`) is currently active.
+pub fn is_window_resizing() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        gpui_platform_windows::is_window_resizing()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 #[cfg(target_family = "wasm")]
 pub use gpui_platform_web::WebBackendPreference;
 

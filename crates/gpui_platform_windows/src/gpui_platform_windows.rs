@@ -22,6 +22,7 @@ mod wrapper;
 
 pub use platform::WindowsPlatform;
 pub use vsync::{is_vsync_enabled, set_vsync_enabled};
+pub use window::is_window_resizing;
 
 // `cfg(test)` here doesn't build `gpui_renderer_d3d11`'s headless renderer; only its features do.
 #[cfg(all(feature = "d3d11", feature = "headless-renderer"))]

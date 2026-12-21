@@ -34,6 +34,18 @@ use gpui::*;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
+static WINDOW_IN_SIZE_MOVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_window_resizing(active: bool) {
+    WINDOW_IN_SIZE_MOVE.store(active, Ordering::Relaxed);
+}
+
+/// Reports whether the Win32 window is currently inside a `WM_ENTERSIZEMOVE` resize/move loop.
+pub fn is_window_resizing() -> bool {
+    WINDOW_IN_SIZE_MOVE.load(Ordering::Relaxed)
+}
+
 fn should_suppress_syschar(wparam: WPARAM, is_iconic: bool) -> bool {
     let ch = wparam.0;
     if ch == VK_SPACE.0 as usize {
@@ -71,8 +83,16 @@ impl WindowsWindowInner {
             WM_MOVE => self.handle_move_msg(handle),
             WM_SIZE => self.handle_size_msg(wparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
-            WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
-            WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
+            WM_ENTERSIZEMOVE => {
+                set_window_resizing(true);
+                self.handle_size_move_loop(handle)
+            }
+            WM_EXITSIZEMOVE => {
+                set_window_resizing(false);
+                self.handle_size_move_loop_exit(handle)
+            }
+            WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
+            WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
             WM_NCCALCSIZE => self.handle_calc_client_size(handle, wparam, lparam),
             WM_DPICHANGED => self.handle_dpi_changed_msg(handle, wparam, lparam),
@@ -280,6 +300,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self) -> Option<isize> {
+        set_window_resizing(false);
         self.destroyed.set(true);
         self.unregister();
         // SAFETY: WM_DESTROY runs while the HWND is still valid, including when

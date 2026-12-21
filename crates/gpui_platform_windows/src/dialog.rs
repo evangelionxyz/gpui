@@ -277,8 +277,63 @@ fn file_open_dialog(options: PathPromptOptions, window: HWND) -> Result<Option<V
     unsafe {
         folder_dialog.SetOptions(dialog_options)?;
 
+        if let Some(dir) = options.starting_directory.as_ref()
+            && !dir.to_string_lossy().is_empty()
+            && let Some(full_path) = dir
+                .canonicalize()
+                .context("failed to canonicalize starting directory")
+                .log_err()
+        {
+            let full_path = dunce::simplified(&full_path);
+            let path_item: IShellItem = SHCreateItemFromParsingName(
+                &HSTRING::from(full_path.display().to_string()),
+                None,
+            )?;
+            folder_dialog
+                .SetFolder(&path_item)
+                .context("failed to set open dialog folder")
+                .log_err();
+        }
+
+        // Keep HSTRING buffers backing COMDLG_FILTERSPEC alive across SetFileTypes & Show.
+        let mut filter_strings: Vec<(HSTRING, HSTRING)> = Vec::new();
+        let mut filter_specs: Vec<COMDLG_FILTERSPEC> = Vec::new();
+        let mut default_ext: Option<HSTRING> = None;
+        if !options.directories && !options.filters.is_empty() {
+            for f in &options.filters {
+                if f.extensions.is_empty() {
+                    continue;
+                }
+                let joined = f
+                    .extensions
+                    .iter()
+                    .map(|ext| format!("*.{}", ext.trim_start_matches('.')))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                let label = HSTRING::from(format!("{} ({joined})", f.name));
+                let spec = HSTRING::from(joined);
+                if default_ext.is_none() {
+                    default_ext = Some(HSTRING::from(f.extensions[0].trim_start_matches('.')));
+                }
+                filter_strings.push((label, spec));
+            }
+            for (label, spec) in &filter_strings {
+                filter_specs.push(COMDLG_FILTERSPEC {
+                    pszName: PCWSTR::from_raw(label.as_ptr()),
+                    pszSpec: PCWSTR::from_raw(spec.as_ptr()),
+                });
+            }
+            if !filter_specs.is_empty() {
+                folder_dialog.SetFileTypes(&filter_specs)?;
+                if let Some(ext) = &default_ext {
+                    let _ = folder_dialog.SetDefaultExtension(ext);
+                }
+            }
+        }
+
         if let Some(prompt) = options.prompt {
             let prompt: &str = &prompt;
+            folder_dialog.SetTitle(&HSTRING::from(prompt))?;
             folder_dialog.SetOkButtonLabel(&HSTRING::from(prompt))?;
         }
 
@@ -288,6 +343,8 @@ fn file_open_dialog(options: PathPromptOptions, window: HWND) -> Result<Option<V
             }
             return Err(error.into());
         }
+        drop(filter_specs);
+        drop(filter_strings);
     }
 
     // SAFETY: Show succeeded and the dialog and results belong to this COM apartment.
@@ -337,6 +394,36 @@ fn file_save_dialog(
         };
     }
 
+    let suggested_ext = suggested_name
+        .as_deref()
+        .and_then(|n| Path::new(n).extension())
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+
+    let (filter_label, filter_spec, default_ext) = match suggested_ext.as_deref() {
+        Some("ixscene") => (
+            Some(HSTRING::from("Ignite Scene (*.ixscene)")),
+            Some(HSTRING::from("*.ixscene")),
+            Some(HSTRING::from("ixscene")),
+        ),
+        Some("ixproj") => (
+            Some(HSTRING::from("Ignite Project (*.ixproj)")),
+            Some(HSTRING::from("*.ixproj")),
+            Some(HSTRING::from("ixproj")),
+        ),
+        Some("ixprefab") => (
+            Some(HSTRING::from("Ignite Prefab (*.ixprefab)")),
+            Some(HSTRING::from("*.ixprefab")),
+            Some(HSTRING::from("ixprefab")),
+        ),
+        Some(other) if !other.is_empty() => (
+            Some(HSTRING::from(format!("{} File (*.{other})", other.to_ascii_uppercase()))),
+            Some(HSTRING::from(format!("*.{other}"))),
+            Some(HSTRING::from(other)),
+        ),
+        _ => (None, None, None),
+    };
+
     if let Some(suggested_name) = suggested_name {
         // SAFETY: SetFileName copies the supplied null-terminated string.
         unsafe {
@@ -347,13 +434,23 @@ fn file_save_dialog(
         };
     }
 
-    let filters = [COMDLG_FILTERSPEC {
-        pszName: w!("All files"),
-        pszSpec: w!("*.*"),
-    }];
+    let filters = if let (Some(lbl), Some(spec)) = (&filter_label, &filter_spec) {
+        vec![COMDLG_FILTERSPEC {
+            pszName: PCWSTR::from_raw(lbl.as_ptr()),
+            pszSpec: PCWSTR::from_raw(spec.as_ptr()),
+        }]
+    } else {
+        vec![COMDLG_FILTERSPEC {
+            pszName: w!("All files"),
+            pszSpec: w!("*.*"),
+        }]
+    };
     // SAFETY: The filters and owner live through Show. GetResult follows a successful Show.
     let item = unsafe {
         dialog.SetFileTypes(&filters)?;
+        if let Some(ext) = &default_ext {
+            let _ = dialog.SetDefaultExtension(ext);
+        }
         if let Err(error) = dialog.Show(Some(window)) {
             if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
                 return Ok(None);

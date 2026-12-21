@@ -4,6 +4,8 @@ mod direct_manipulation;
 mod events;
 mod registry;
 
+pub use events::is_window_resizing;
+
 use std::{
     cell::{Cell, RefCell},
     num::{NonZeroIsize, NonZeroU32},
